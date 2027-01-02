@@ -391,7 +391,16 @@ pub fn run_flux3_cli(
             options.max_tokens.is_some()
                 || options.temperature.is_some()
                 || options.top_k.is_some()
-                || options.top_p.is_some(),
+                || options.top_p.is_some()
+                || options.max_context.is_some()
+                || options.prefill_batch_size.is_some()
+                || options.mtp_draft.is_some()
+                || options.repetition_penalty.is_some()
+                || options.thinking.is_some()
+                || options.jinja
+                || options.chat_template.is_some()
+                || options.chat_template_file.is_some()
+                || options.translate.is_some(),
             "text generation options",
         ),
     ] {
