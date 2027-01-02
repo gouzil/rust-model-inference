@@ -18,6 +18,8 @@ use rust_model_inference::TensorSource;
 
 const USAGE: &str = "Usage: rust-model-inference --model <path.gguf-or-ggufrs> [--prompt ...] [--threads N] [--compute cpu|auto|vulkan (default cpu); --gpu aliases auto] [--kv-cache f16|f32] [--prefill-batch-size N (default 64)] [--max-context N (default 8192)] [--repetition-penalty α (default 1.0 = disabled)] [--serve [--host 0.0.0.0] [--port 8080]]\n\nFLUNG-8B: --model <safetensors-directory|flung.gguf> --prompt TEXT [--steps N --stable-stop N --max-tokens N --threads N --compute cpu|auto|vulkan] | Semi-autoregressive flow language model; official BF16 safetensors or the BF16/Q4_0 GGUF this repository exports; a Q4_0 GGUF on a Vulkan device runs the persistent device graph (all 34 layers in one command buffer); see docs/develop/FLUNG.md
 
+Ideogram 4.6: --model <dit.gguf> --text-encoder <text.gguf> --vae <vae.gguf> --prompt TEXT --out image.png [--width N --height N | --resolution N] [--steps N (default 12) --seed N] [--image reference.png | --reference reference.png ...] | CFG-free flow matching; output sides are multiples of 16 (256..8192); with reference images both dimensions may be omitted to edit at the first reference's size; --compute auto / --compute vulkan offload linear projections (and square VAE convolutions) to the device
+
 Streaming translation: --model <Confucius4-T3PO.gguf> --translate zh2en|en2zh [--latency-mode low|native|high] [--prompt TEXT] [--max-tokens N]. Without --prompt, feed one text chunk per line on stdin. EOF flushes pending input. HTTP POST /v1/translations.
 
 Text generation accepts --seed N (nonnegative), --top-k N and --top-p P only when supported by the decoder. Omit --seed for the original sampling behavior. Use --temp 0 for greedy decoding.
@@ -661,6 +663,14 @@ fn main() {
             == Some("flux3")
     }) {
         app::run_or_exit(app::run_flux3_cli(source.clone(), &options, n_threads));
+        return;
+    }
+    if let Some(source) = early_source.as_ref().filter(|s| {
+        s.metadata("general.architecture")
+            .and_then(MetaValue::to_string_val)
+            == Some(rust_model_inference::models::diffusion::ideogram46::ARCH)
+    }) {
+        app::run_or_exit(app::run_ideogram46_cli(source.clone(), &options, n_threads));
         return;
     }
     if let Some(source) = early_source.as_ref().filter(|s| {

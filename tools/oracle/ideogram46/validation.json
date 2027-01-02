@@ -1,0 +1,436 @@
+{
+  "date": "2027-01-03",
+  "timezone": "Asia/Shanghai",
+  "host": {
+    "cpu": "Apple M3 Max",
+    "cores": 16,
+    "memory_bytes": 68719476736,
+    "os": "macOS 27.3",
+    "gpu": "Apple M3 Max (MoltenVK)"
+  },
+  "model": {
+    "source": "https://modelscope.cn/models/ideogram-ai/Ideogram-4.6-dev",
+    "oracle_source": "https://github.com/ideogram-oss/ideogram4.6",
+    "oracle_commit": "8d4685de27e2ba222dee8c757842c923f4cbb67d",
+    "gguf_sha256": {
+      "ideogram46-dit-bf16.gguf": "7584e9f6885c9689e431e442b8937ff45b6fee911d5591f5ff1777e36724bbda",
+      "ideogram46-dit-q4_k.gguf": "3610cb5f87b1d1ca4f50bfbec9447494b7bb0c6837a2461413ead379fa4c5c94",
+      "ideogram46-dit-q8_0.gguf": "cf0127995051ee1f7d1d28c5d86464e6c5ea102f6899c58e3c0146776d6eb7d9",
+      "ideogram46-text-bf16.gguf": "9d36163867b2e47252b6d8bca6b2c7f0f2a43c5f7dedab34e63018668d58597e",
+      "ideogram46-text-q4_k.gguf": "76c413d5e73c550f74a3601dfa73a2f9542094ccad75d823260803dfb4f15f3d",
+      "ideogram46-text-q8_0.gguf": "670e2ee18a255d32311ecc810b14b403cf81c3525efc5ef7c9f03c1467200f23",
+      "ideogram46-vae.gguf": "03d628275d30082c64fe4b591cfdfd7fbe6eb69da90c3a4222b125b1d2bc8b99"
+    },
+    "gguf_bytes": {
+      "ideogram46-dit-bf16.gguf": 18563354432,
+      "ideogram46-dit-q4_k.gguf": 5223784288,
+      "ideogram46-dit-q8_0.gguf": 9863081824,
+      "ideogram46-text-bf16.gguf": 15142765472,
+      "ideogram46-text-q4_k.gguf": 4263625664,
+      "ideogram46-text-q8_0.gguf": 8047674304,
+      "ideogram46-vae.gguf": 168243232
+    }
+  },
+  "conversion": {
+    "dit-bf16": {
+      "tensors": 461,
+      "matrices": 212,
+      "vectors": 249
+    },
+    "dit-q8_0": {
+      "tensors": 461,
+      "matrices": 212,
+      "kept": 249
+    },
+    "dit-q4_k": {
+      "tensors": 461,
+      "matrices": 211,
+      "kept": 250
+    },
+    "text-bf16": {
+      "tensors": 398,
+      "matrices": 253,
+      "vectors": 145
+    },
+    "text-q8_0": {
+      "tensors": 398,
+      "matrices": 253,
+      "vectors": 145
+    },
+    "text-q4_k": {
+      "tensors": 398,
+      "matrices": 253,
+      "vectors": 145
+    },
+    "vae": {
+      "tensors": 250,
+      "f16": 72,
+      "f32": 178
+    }
+  },
+  "tokenizer": {
+    "fixtures": 10,
+    "exact": true
+  },
+  "alignment": {
+    "runA_text_to_image_1step": {
+      "checkpoints": [
+        {
+          "name": "ideogram46.text.tokens",
+          "occurrence": 0,
+          "criterion": "exact_ids",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.text.features",
+          "occurrence": 0,
+          "relative_l2": 6.244006527278805e-06,
+          "max_absolute": 0.09716796875,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.noise",
+          "occurrence": 0,
+          "relative_l2": 0.0,
+          "max_absolute": 0.0,
+          "criterion": "relative_l2 <= 1e-06",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.velocity.0",
+          "occurrence": 0,
+          "relative_l2": 3.2695939313618657e-06,
+          "max_absolute": 3.0517578125e-05,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.latent.0",
+          "occurrence": 0,
+          "relative_l2": 3.933692058074243e-06,
+          "max_absolute": 3.0517578125e-05,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.mapped_latent",
+          "occurrence": 0,
+          "relative_l2": 3.805445048447677e-06,
+          "max_absolute": 4.9114227294921875e-05,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.rgb_channels",
+          "occurrence": 0,
+          "relative_l2": 6.92404959119158e-05,
+          "max_absolute": 0.00045669078826904297,
+          "criterion": "relative_l2 <= 0.02",
+          "passed": true
+        }
+      ],
+      "image": {
+        "mae": 0.0037434895833333335,
+        "rmse": 0.061184063148285055,
+        "psnr": 72.39803731873774,
+        "max_absolute": 1.0,
+        "criterion": "psnr >= 28",
+        "passed": true
+      }
+    },
+    "runB_reference_edit_1step": {
+      "checkpoints": [
+        {
+          "name": "ideogram46.text.tokens",
+          "occurrence": 0,
+          "criterion": "exact_ids",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.text.features",
+          "occurrence": 0,
+          "relative_l2": 6.249596734900492e-06,
+          "max_absolute": 0.09716796875,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.vae.mean",
+          "occurrence": 0,
+          "relative_l2": 0.0004502079190470158,
+          "max_absolute": 0.0048184990882873535,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.reference.0",
+          "occurrence": 0,
+          "relative_l2": 0.00047266167290572743,
+          "max_absolute": 0.003070831298828125,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.noise",
+          "occurrence": 0,
+          "relative_l2": 0.0,
+          "max_absolute": 0.0,
+          "criterion": "relative_l2 <= 1e-06",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.velocity.0",
+          "occurrence": 0,
+          "relative_l2": 0.00033328028518659947,
+          "max_absolute": 0.0019298791885375977,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.latent.0",
+          "occurrence": 0,
+          "relative_l2": 0.00041702114189421535,
+          "max_absolute": 0.001928567886352539,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.mapped_latent",
+          "occurrence": 0,
+          "relative_l2": 0.00040228436135325324,
+          "max_absolute": 0.003172844648361206,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.rgb_channels",
+          "occurrence": 0,
+          "relative_l2": 0.00023755646496472716,
+          "max_absolute": 0.0007874965667724609,
+          "criterion": "relative_l2 <= 0.02",
+          "passed": true
+        }
+      ],
+      "image": {
+        "mae": 0.017069498697916668,
+        "rmse": 0.13065029161053054,
+        "psnr": 65.8085959405461,
+        "max_absolute": 1.0,
+        "criterion": "psnr >= 28",
+        "passed": true
+      }
+    },
+    "runC_reference_edit_2step": {
+      "checkpoints": [
+        {
+          "name": "ideogram46.text.tokens",
+          "occurrence": 0,
+          "criterion": "exact_ids",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.text.features",
+          "occurrence": 0,
+          "relative_l2": 6.249596734900492e-06,
+          "max_absolute": 0.09716796875,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.vae.mean",
+          "occurrence": 0,
+          "relative_l2": 0.0004502079190470158,
+          "max_absolute": 0.0048184990882873535,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.reference.0",
+          "occurrence": 0,
+          "relative_l2": 0.00047266167290572743,
+          "max_absolute": 0.003070831298828125,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.noise",
+          "occurrence": 0,
+          "relative_l2": 0.0,
+          "max_absolute": 0.0,
+          "criterion": "relative_l2 <= 1e-06",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.velocity.0",
+          "occurrence": 0,
+          "relative_l2": 0.00033328028518659947,
+          "max_absolute": 0.0019298791885375977,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.latent.0",
+          "occurrence": 0,
+          "relative_l2": 0.00018931156120056882,
+          "max_absolute": 0.000556260347366333,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.velocity.1",
+          "occurrence": 0,
+          "relative_l2": 0.00261610366996877,
+          "max_absolute": 0.050973087549209595,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.latent.1",
+          "occurrence": 0,
+          "relative_l2": 0.0025849841309131226,
+          "max_absolute": 0.03617390990257263,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.mapped_latent",
+          "occurrence": 0,
+          "relative_l2": 0.0025138640946866563,
+          "max_absolute": 0.06355129182338715,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.rgb_channels",
+          "occurrence": 0,
+          "relative_l2": 0.0006404759277006391,
+          "max_absolute": 0.006451666355133057,
+          "criterion": "relative_l2 <= 0.02",
+          "passed": true
+        }
+      ],
+      "image": {
+        "mae": 0.051422119140625,
+        "rmse": 0.22676445740156237,
+        "psnr": 61.01930390620271,
+        "max_absolute": 1.0,
+        "criterion": "psnr >= 28",
+        "passed": true
+      }
+    },
+    "runA_vulkan_auto_1step": {
+      "checkpoints": [
+        {
+          "name": "ideogram46.text.tokens",
+          "occurrence": 0,
+          "criterion": "exact_ids",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.text.features",
+          "occurrence": 0,
+          "relative_l2": 6.072350114535158e-07,
+          "max_absolute": 0.0068359375,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.noise",
+          "occurrence": 0,
+          "relative_l2": 0.0,
+          "max_absolute": 0.0,
+          "criterion": "relative_l2 <= 1e-06",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.velocity.0",
+          "occurrence": 0,
+          "relative_l2": 3.1886221579913738e-06,
+          "max_absolute": 4.1961669921875e-05,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "ideogram46.latent.0",
+          "occurrence": 0,
+          "relative_l2": 3.836601534991751e-06,
+          "max_absolute": 4.1961669921875e-05,
+          "criterion": "relative_l2 <= 0.01",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.mapped_latent",
+          "occurrence": 0,
+          "relative_l2": 3.698294701367394e-06,
+          "max_absolute": 6.818771362304688e-05,
+          "criterion": "relative_l2 <= 0.005",
+          "passed": true
+        },
+        {
+          "name": "z_image.vae.rgb_channels",
+          "occurrence": 0,
+          "relative_l2": 6.984025503445662e-05,
+          "max_absolute": 0.0004253387451171875,
+          "criterion": "relative_l2 <= 0.02",
+          "passed": true
+        }
+      ],
+      "image": {
+        "mae": 0.0037689208984375,
+        "rmse": 0.06139153767774106,
+        "psnr": 72.36863338231943,
+        "max_absolute": 1.0,
+        "criterion": "psnr >= 28",
+        "passed": true
+      }
+    }
+  },
+  "vulkan_vs_cpu": {
+    "mae": 0.0026397705078125,
+    "rmse": 0.05137869702330432,
+    "psnr": 73.91514188362814,
+    "max_absolute": 1.0
+  },
+  "quantization_vs_bf16": {
+    "q8_0": {
+      "mae": 1.3484293619791667,
+      "rmse": 2.114627430523371,
+      "psnr": 41.626126378911124,
+      "max_absolute": 11.0
+    },
+    "q4_k": {
+      "mae": 7.9004058837890625,
+      "rmse": 13.265814598235293,
+      "psnr": 25.67612514175218,
+      "max_absolute": 70.0
+    }
+  },
+  "http": {
+    "generations_200_pixel_identical_to_cli": true,
+    "edits_single_200_pixel_identical_to_cli": true,
+    "edits_multi_reference_200": true,
+    "error_paths": {
+      "guidance": 400,
+      "negative_prompt": 400,
+      "size_250": 400,
+      "n_2": 400,
+      "width_only": 400
+    }
+  },
+  "performance_seconds_256x256_1step_seed42": {
+    "cli_cpu_bf16": 33.2,
+    "cli_cpu_q8_0": 25.8,
+    "cli_cpu_q4_k": 19.6,
+    "cli_vulkan_auto_bf16": 147.5,
+    "cli_vulkan_strict_bf16": 111.7,
+    "vae_decode_cpu_ms": 3299.5,
+    "vae_decode_vulkan_ms": 1422.2,
+    "cli_vulkan_auto_q8_0": 39.2
+  },
+  "q8_0_vulkan_auto_vs_cpu": {
+    "mae": 0.5910441080729166,
+    "max_absolute": 7.0,
+    "text_features_identical": true
+  }
+}

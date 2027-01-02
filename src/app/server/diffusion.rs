@@ -17,6 +17,7 @@ use crate::{
     format::ggufrs::{open_model_source, ComponentRole},
     models::diffusion::{
         ernie_image::{ErnieImageOptions, ErnieImagePipeline},
+        ideogram46::{Ideogram46Options, Ideogram46Pipeline},
         z_image::{ZImageOptions, ZImagePipeline},
         DiffusionPipeline,
     },
@@ -29,6 +30,7 @@ use std::sync::Arc;
 pub(super) enum DiffusionKind {
     ZImage,
     Ernie,
+    Ideogram46,
     Tessera,
 }
 
@@ -48,6 +50,10 @@ pub(super) enum DiffusionBackend {
         /// Whether the DiT's main stack is stored in the K-quant family.
         k_quant: bool,
     },
+    Ideogram46 {
+        pipeline: Ideogram46Pipeline,
+        defaults: Ideogram46Options,
+    },
 }
 
 /// A set of sampling options for the selected pipeline.
@@ -55,6 +61,7 @@ pub(super) enum DiffusionBackend {
 pub(super) enum DiffusionPlan {
     ZImage(ZImageOptions),
     Ernie(ErnieImageOptions),
+    Ideogram46(Ideogram46Options),
     Tessera(tessera::Options),
 }
 
@@ -129,6 +136,27 @@ fn plan(defaults: DiffusionPlan, request: &Request) -> Result<DiffusionPlan, Str
             }
             Ok(DiffusionPlan::Ernie(options))
         }
+        DiffusionPlan::Ideogram46(mut options) => {
+            if request.guidance.is_some() {
+                return Err("Ideogram 4.6 has no CFG branch; guidance is not supported".into());
+            }
+            if request.negative_prompt.is_some() {
+                return Err("Ideogram 4.6 has no negative prompt branch".into());
+            }
+            let (width, height) = request.dimensions()?;
+            if width.is_some() || height.is_some() {
+                options.width = width;
+                options.height = height;
+            }
+            if let Some(steps) = request.steps {
+                options.steps = steps;
+            }
+            if let Some(seed) = request.seed {
+                options.seed = seed;
+            }
+            options.validate()?;
+            Ok(DiffusionPlan::Ideogram46(options))
+        }
     }
 }
 
@@ -142,6 +170,20 @@ pub(super) fn validate_server_options(
 ) -> Result<(), String> {
     if kind == DiffusionKind::Tessera {
         return crate::app::cli::tessera_options(options, true).map(|_| ());
+    }
+    if kind == DiffusionKind::Ideogram46
+        && (options.image.is_some()
+            || !options.references.is_empty()
+            || options.edit
+            || options.guidance.is_some()
+            || options.cfg.is_some()
+            || options.cfg_scale.is_some()
+            || options.seed.is_some_and(|seed| seed < 0))
+    {
+        return Err(
+            "Ideogram 4.6 HTTP requests supply reference images and sampling options per request"
+                .into(),
+        );
     }
     if options.prompt.is_some()
         || options.out.is_some()
@@ -195,6 +237,9 @@ impl DiffusionKind {
         }
         if crate::models::diffusion::ernie_image::matches_signature(source) {
             return Some(Self::Ernie);
+        }
+        if crate::models::diffusion::ideogram46::matches_signature(source) {
+            return Some(Self::Ideogram46);
         }
         None
     }
@@ -291,6 +336,30 @@ impl DiffusionBackend {
                     k_quant,
                 })
             }
+            DiffusionKind::Ideogram46 => {
+                let (text, vae) = components()?;
+                let (width, height) = if let Some(resolution) = options.resolution {
+                    if options.width.is_some() || options.height.is_some() {
+                        return Err(
+                            "Ideogram 4.6 --resolution conflicts with --width/--height".into()
+                        );
+                    }
+                    (Some(resolution), Some(resolution))
+                } else {
+                    (options.width, options.height)
+                };
+                let seed = u64::try_from(options.seed.unwrap_or(0))
+                    .map_err(|_| "Ideogram 4.6 --seed must be non-negative".to_string())?;
+                let defaults = Ideogram46Options {
+                    width,
+                    height,
+                    steps: options.steps.unwrap_or(12),
+                    seed,
+                    references: Vec::new(),
+                };
+                let pipeline = Ideogram46Pipeline::load(diffusion, text, vae, threads)?;
+                Ok(Self::Ideogram46 { pipeline, defaults })
+            }
         }
     }
 
@@ -300,6 +369,7 @@ impl DiffusionBackend {
             Self::Tessera { .. } => "tessera",
             Self::ZImage { .. } => "z-image",
             Self::Ernie { .. } => "ernie-image",
+            Self::Ideogram46 { .. } => "ideogram-4.6",
         }
     }
 
@@ -325,6 +395,7 @@ impl DiffusionBackend {
             Self::Tessera { defaults, .. } => DiffusionPlan::Tessera(defaults.clone()),
             Self::ZImage { defaults, .. } => DiffusionPlan::ZImage(*defaults),
             Self::Ernie { defaults, .. } => DiffusionPlan::Ernie(*defaults),
+            Self::Ideogram46 { defaults, .. } => DiffusionPlan::Ideogram46(defaults.clone()),
         };
         plan(defaults, request)
     }
@@ -352,14 +423,32 @@ impl DiffusionBackend {
                     DiffusionPipeline::generate_rgb(pipeline, prompts[0], options)?,
                 )?])
             }
+            (Self::Ideogram46 { pipeline, .. }, DiffusionPlan::Ideogram46(options)) => {
+                Ok(vec![crate::app::diffusion::into_rgb_image(
+                    DiffusionPipeline::generate_rgb(pipeline, prompts[0], options)?,
+                )?])
+            }
             _ => Err("the plan does not match the loaded model".into()),
+        }
+    }
+
+    pub(super) fn supports_edits(&self) -> bool {
+        matches!(self, Self::Ideogram46 { .. })
+    }
+
+    pub(super) fn ideogram_defaults(&self) -> Option<Ideogram46Options> {
+        match self {
+            Self::Ideogram46 { defaults, .. } => Some(defaults.clone()),
+            _ => None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{plan, tessera, DiffusionPlan};
+    use super::{plan, tessera, DiffusionKind, DiffusionPlan};
+    use crate::core::tensor::{MetaValue, TensorInfo, TensorSource};
+    use crate::models::diffusion::ideogram46::Ideogram46Options;
     use crate::models::diffusion::{ernie_image::ErnieImageOptions, z_image::ZImageOptions};
 
     use super::super::image_generation::Request;
@@ -521,5 +610,99 @@ mod tests {
         )
         .expect_err("the route returns base64");
         assert!(error.contains("b64_json"), "{error}");
+    }
+
+    fn ideogram_defaults() -> DiffusionPlan {
+        DiffusionPlan::Ideogram46(Ideogram46Options {
+            width: Some(256),
+            height: Some(256),
+            steps: 12,
+            seed: 0,
+            references: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn ideogram_plan_takes_rectangles_and_sampling_knobs() {
+        let plan = plan(
+            ideogram_defaults(),
+            &request(r#"{"prompt":"a red panda","size":"512x256","steps":3,"seed":7}"#),
+        )
+        .expect("the request is valid");
+        let super::DiffusionPlan::Ideogram46(options) = plan else {
+            panic!("Ideogram 4.6 must stay on the Ideogram 4.6 pipeline");
+        };
+        assert_eq!((options.width, options.height), (Some(512), Some(256)));
+        assert_eq!(options.steps, 3);
+        assert_eq!(options.seed, 7);
+    }
+
+    #[test]
+    fn ideogram_rejects_cfg_and_negative_prompt() {
+        for json in [
+            r#"{"prompt":"a red panda","guidance":1.0}"#,
+            r#"{"prompt":"a red panda","negative_prompt":"blur"}"#,
+        ] {
+            assert!(plan(ideogram_defaults(), &request(json)).is_err());
+        }
+    }
+
+    #[test]
+    fn ideogram_requires_both_dimensions_without_a_reference() {
+        let mut defaults = ideogram_defaults();
+        if let DiffusionPlan::Ideogram46(options) = &mut defaults {
+            options.width = None;
+            options.height = None;
+        }
+        let error = plan(defaults, &request(r#"{"prompt":"a red panda"}"#)).unwrap_err();
+        assert!(error.contains("width and height"), "{error}");
+        let error = plan(
+            ideogram_defaults(),
+            &request(r#"{"prompt":"a red panda","width":256}"#),
+        )
+        .unwrap_err();
+        assert!(error.contains("both width and height"), "{error}");
+    }
+
+    #[test]
+    fn ideogram_architecture_selects_the_ideogram_backend() {
+        struct MetadataOnly(MetaValue);
+        impl TensorSource for MetadataOnly {
+            fn metadata(&self, key: &str) -> Option<&MetaValue> {
+                (key == "general.architecture").then_some(&self.0)
+            }
+            fn tensor_info(&self, _: &str) -> Option<&TensorInfo> {
+                None
+            }
+            fn tensor_slice(&self, _: &str) -> Option<&[u8]> {
+                None
+            }
+        }
+        let source = MetadataOnly(MetaValue::String("ideogram46".into()));
+        assert_eq!(
+            DiffusionKind::detect(&source),
+            Some(DiffusionKind::Ideogram46)
+        );
+    }
+
+    #[test]
+    fn ideogram_server_rejects_cli_only_reference_and_cfg_flags() {
+        for extra in [
+            vec!["--edit"],
+            vec!["--reference", "ref.png"],
+            vec!["--image", "ref.png"],
+            vec!["--cfg", "2"],
+        ] {
+            let args: Vec<String> = [vec!["server", "--model", "dit.gguf"], extra]
+                .concat()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let options = crate::app::parse_cli_options(&args).unwrap();
+            assert!(
+                super::validate_server_options(DiffusionKind::Ideogram46, &options).is_err(),
+                "{args:?}"
+            );
+        }
     }
 }

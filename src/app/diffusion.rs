@@ -446,6 +446,125 @@ pub fn run_flux3_cli(
     Ok(())
 }
 
+pub fn run_ideogram46_cli(
+    source: Arc<dyn TensorSource>,
+    options: &crate::app::CliOptions,
+    n_threads: usize,
+) -> Result<(), String> {
+    for (present, flag) in [
+        (
+            options.cfg.is_some()
+                || options.cfg_scale.is_some()
+                || options.guidance.is_some()
+                || options.negative_prompt.is_some(),
+            "--cfg/--cfg-scale/--guidance/--negative-prompt",
+        ),
+        (options.noise.is_some(), "--noise"),
+        (
+            options.embedding
+                || options.rerank
+                || options.jev
+                || options.tts
+                || options.yue2
+                || options.dreamx
+                || options.astronex,
+            "non-image task modes",
+        ),
+        (
+            options.audio.is_some() || options.video.is_some(),
+            "--audio/--video",
+        ),
+        (
+            options.max_tokens.is_some()
+                || options.temperature.is_some()
+                || options.top_k.is_some()
+                || options.top_p.is_some(),
+            "text generation options",
+        ),
+        (
+            options.mmproj.is_some()
+                || options.longcat_kind.is_some()
+                || options.components.is_some()
+                || options.input.is_some()
+                || options.side.is_some()
+                || options.instruction.is_some(),
+            "another diffusion model's flags",
+        ),
+    ] {
+        if present {
+            return Err(format!("Ideogram 4.6 cannot be used with {flag}"));
+        }
+    }
+    let text = options
+        .text_encoder
+        .as_deref()
+        .ok_or("Ideogram 4.6 requires --text-encoder")?;
+    let vae = options
+        .vae
+        .as_deref()
+        .ok_or("Ideogram 4.6 requires --vae")?;
+    let out = options
+        .out
+        .as_deref()
+        .ok_or("Ideogram 4.6 requires --out")?;
+    if out.exists() && !options.overwrite {
+        return Err(format!("Output already exists: {}", out.display()));
+    }
+    let prompt = options
+        .prompt
+        .as_deref()
+        .filter(|prompt| !prompt.trim().is_empty())
+        .ok_or("Ideogram 4.6 requires a non-empty --prompt")?;
+    let (width, height) = if let Some(resolution) = options.resolution {
+        if options.width.is_some() || options.height.is_some() {
+            return Err("Ideogram 4.6 --resolution conflicts with --width/--height".into());
+        }
+        (Some(resolution), Some(resolution))
+    } else {
+        (options.width, options.height)
+    };
+    let steps = options.steps.unwrap_or(12);
+    if steps == 0 || steps > 1000 {
+        return Err("Ideogram 4.6 --steps must be in 1..=1000".into());
+    }
+    let seed = u64::try_from(options.seed.unwrap_or(0))
+        .map_err(|_| "Ideogram 4.6 --seed must be non-negative".to_string())?;
+    if options.edit && options.image.is_none() && options.references.is_empty() {
+        return Err("Ideogram 4.6 --edit requires --image or --reference".into());
+    }
+    let references = options
+        .image
+        .iter()
+        .chain(&options.references)
+        .map(|path| {
+            crate::app::media::decode_image(path)
+                .map(|image| {
+                    crate::models::diffusion::ideogram46::ReferenceImage::from_rgb_image(
+                        &image.to_rgb8(),
+                    )
+                })
+                .map_err(|error| format!("Load Ideogram 4.6 reference {}: {error}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let generation = crate::models::diffusion::ideogram46::Ideogram46Options {
+        width,
+        height,
+        steps,
+        seed,
+        references,
+    };
+    generation.validate()?;
+    let text = Arc::from(open_model_source(text, ComponentRole::Llm).map_err(|e| e.to_string())?);
+    let vae = Arc::from(open_model_source(vae, ComponentRole::Mmproj).map_err(|e| e.to_string())?);
+    let pipeline = crate::models::diffusion::ideogram46::Ideogram46Pipeline::load(
+        source, text, vae, n_threads,
+    )?;
+    let rgb = pipeline.generate(prompt, &generation)?;
+    write_png_atomically(out, &rgb, options.overwrite)?;
+    println!("Ideogram 4.6 image saved to {}", out.display());
+    Ok(())
+}
+
 pub fn run_mage_flow_cli(
     source: Arc<dyn TensorSource>,
     options: &crate::app::CliOptions,

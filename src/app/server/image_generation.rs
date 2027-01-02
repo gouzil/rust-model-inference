@@ -131,24 +131,33 @@ fn error(status: StatusCode, message: impl ToString) -> ApiError {
     )
 }
 impl Request {
+    /// The requested (width, height), preserving whether either side was
+    /// supplied. Square-only models use [`Self::resolution`] instead.
+    pub(super) fn dimensions(&self) -> Result<(Option<usize>, Option<usize>), String> {
+        match (&self.size, self.width, self.height) {
+            (Some(size), None, None) => {
+                let (width, height) = size.split_once('x').ok_or("size must be WIDTHxHEIGHT")?;
+                Ok((
+                    Some(width.parse().map_err(|_| "invalid width")?),
+                    Some(height.parse().map_err(|_| "invalid height")?),
+                ))
+            }
+            (None, width, height) => Ok((width, height)),
+            (Some(_), _, _) => Err("size conflicts with width/height".into()),
+        }
+    }
+
     /// The square resolution the request asks for, if any.
     ///
     /// The diffusion models generate square images, so a request naming two
     /// different sides is a bad request rather than something to round.
     pub(super) fn resolution(&self) -> Result<Option<usize>, String> {
-        let (width, height) = match (&self.size, self.width, self.height) {
-            (Some(size), None, None) => {
-                let (width, height) = size.split_once('x').ok_or("size must be WIDTHxHEIGHT")?;
-                (
-                    width.parse().map_err(|_| "invalid width")?,
-                    height.parse().map_err(|_| "invalid height")?,
-                )
-            }
-            (None, Some(width), Some(height)) => (width, height),
-            (None, Some(width), None) => (width, width),
-            (None, None, Some(height)) => (height, height),
-            (Some(_), _, _) => return Err("size conflicts with width/height".into()),
-            (None, None, None) => return Ok(None),
+        let (width, height) = self.dimensions()?;
+        let (width, height) = match (width, height) {
+            (None, None) => return Ok(None),
+            (Some(width), Some(height)) => (width, height),
+            (Some(width), None) => (width, width),
+            (None, Some(height)) => (height, height),
         };
         if width != height {
             return Err("this model generates square images; width and height must match".into());
@@ -333,9 +342,33 @@ pub(super) async fn generate(
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum ImageInput {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl ImageInput {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(source) => vec![source],
+            Self::Many(sources) => sources,
+        }
+    }
+
+    fn one(self) -> Result<String, String> {
+        match self {
+            Self::One(source) => Ok(source),
+            Self::Many(sources) if sources.len() == 1 => Ok(sources.into_iter().next().unwrap()),
+            Self::Many(_) => Err("this image model accepts one reference image".into()),
+        }
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EditRequest {
-    image: String,
+    image: ImageInput,
     prompt: String,
     model: Option<String>,
     steps: Option<usize>,
@@ -344,6 +377,10 @@ pub(super) struct EditRequest {
     n: Option<usize>,
     response_format: Option<String>,
     noise: Option<String>,
+    size: Option<String>,
+    width: Option<usize>,
+    height: Option<usize>,
+    negative_prompt: Option<String>,
 }
 
 pub(super) async fn edit(
@@ -351,63 +388,156 @@ pub(super) async fn edit(
     edit: Result<Json<EditRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(edit) = edit.map_err(json_error)?;
-    let Backend::MingImage(backend) = state.model.as_ref() else {
-        return Err(error(StatusCode::NOT_FOUND, "Image editing unavailable"));
-    };
-    let request = Request {
-        prompt: Prompts::One(edit.prompt),
-        model: edit.model,
-        steps: edit.steps,
-        seed: edit.seed,
-        guidance: edit.guidance,
-        n: edit.n,
-        response_format: edit.response_format,
-        size: None,
-        width: None,
-        height: None,
-        negative_prompt: None,
-        stream: None,
-        temperature: None,
-        pixel_options: None,
-        noise: None,
-    };
-    validate_model(&state, request.model.as_deref())?;
-    let options = request
-        .ming_options(backend.defaults, true)
-        .map_err(bad_request)?;
-    let (reference, noise) = tokio::task::spawn_blocking(move || {
-        let reference = decode_edit(edit.image.trim())?;
-        let expected = options.noise_len(Some(&reference))?;
-        let noise = edit
-            .noise
-            .as_deref()
-            .map(|encoded| decode_noise(encoded, expected))
-            .transpose()?;
-        Ok::<_, String>((reference, noise))
-    })
-    .await
-    .map_err(internal_error)?
-    .map_err(bad_request)?;
-    let plan = Plan::MingImage {
-        options,
-        reference: Some(reference),
-        noise,
-    };
-    run(state, plan, request).await
+    match state.model.as_ref() {
+        Backend::MingImage(backend) => {
+            let request = Request {
+                prompt: Prompts::One(edit.prompt),
+                model: edit.model,
+                steps: edit.steps,
+                seed: edit.seed,
+                guidance: edit.guidance,
+                n: edit.n,
+                response_format: edit.response_format,
+                size: None,
+                width: None,
+                height: None,
+                negative_prompt: None,
+                stream: None,
+                temperature: None,
+                pixel_options: None,
+                noise: None,
+            };
+            validate_model(&state, request.model.as_deref())?;
+            if edit.size.is_some() || edit.width.is_some() || edit.height.is_some() {
+                return Err(bad_request(
+                    "Ming Image edit size is derived from the reference image",
+                ));
+            }
+            if edit.negative_prompt.is_some() {
+                return Err(bad_request(
+                    "Ming Image CFG uses zero conditioning and does not accept negative_prompt",
+                ));
+            }
+            let options = request
+                .ming_options(backend.defaults, true)
+                .map_err(bad_request)?;
+            let image = edit.image.one().map_err(bad_request)?;
+            let (reference, noise) = tokio::task::spawn_blocking(move || {
+                let reference = decode_edit(image.trim())?;
+                let expected = options.noise_len(Some(&reference))?;
+                let noise = edit
+                    .noise
+                    .as_deref()
+                    .map(|encoded| decode_noise(encoded, expected))
+                    .transpose()?;
+                Ok::<_, String>((reference, noise))
+            })
+            .await
+            .map_err(internal_error)?
+            .map_err(bad_request)?;
+            let plan = Plan::MingImage {
+                options,
+                reference: Some(reference),
+                noise,
+            };
+            run(state, plan, request).await
+        }
+        Backend::Diffusion(backend) => {
+            let Some(mut defaults) = backend.ideogram_defaults() else {
+                return Err(error(StatusCode::NOT_FOUND, "Image editing unavailable"));
+            };
+            if edit.guidance.is_some() || edit.negative_prompt.is_some() {
+                return Err(bad_request(
+                    "Ideogram 4.6 has no CFG branch or negative prompt",
+                ));
+            }
+            if edit.noise.is_some() {
+                return Err(bad_request("noise is only supported by Ming Image"));
+            }
+            let request = Request {
+                prompt: Prompts::One(edit.prompt),
+                model: edit.model,
+                steps: edit.steps,
+                seed: edit.seed,
+                guidance: None,
+                n: edit.n,
+                response_format: edit.response_format,
+                size: edit.size,
+                width: edit.width,
+                height: edit.height,
+                negative_prompt: None,
+                stream: None,
+                temperature: None,
+                pixel_options: None,
+                noise: None,
+            };
+            validate_model(&state, request.model.as_deref())?;
+            request.single_image().map_err(bad_request)?;
+            request.validate_single_prompt().map_err(bad_request)?;
+            let (width, height) = request.dimensions().map_err(bad_request)?;
+            if width.is_some() || height.is_some() {
+                defaults.width = width;
+                defaults.height = height;
+            }
+            if let Some(steps) = request.steps {
+                defaults.steps = steps;
+            }
+            if let Some(seed) = request.seed {
+                defaults.seed = seed;
+            }
+            let sources = edit.image.into_vec();
+            if sources.is_empty() {
+                return Err(bad_request(
+                    "Ideogram 4.6 edits require at least one reference image",
+                ));
+            }
+            let references = tokio::task::spawn_blocking(move || {
+                sources
+                    .iter()
+                    .map(|source| {
+                        decode_edit_ideogram(source.trim()).map(|image| {
+                            crate::models::diffusion::ideogram46::ReferenceImage::from_rgb_image(
+                                &image.to_rgb8(),
+                            )
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            })
+            .await
+            .map_err(internal_error)?
+            .map_err(bad_request)?;
+            defaults.references = references;
+            defaults.validate().map_err(bad_request)?;
+            run(
+                state,
+                Plan::Diffusion(super::diffusion::DiffusionPlan::Ideogram46(defaults)),
+                request,
+            )
+            .await
+        }
+        _ => Err(error(StatusCode::NOT_FOUND, "Image editing unavailable")),
+    }
 }
 
 fn decode_edit(source: &str) -> Result<image::DynamicImage, String> {
+    decode_edit_with_limit(source, 4096)
+}
+
+fn decode_edit_ideogram(source: &str) -> Result<image::DynamicImage, String> {
+    decode_edit_with_limit(source, 8192)
+}
+
+fn decode_edit_with_limit(source: &str, max_dimension: u32) -> Result<image::DynamicImage, String> {
     let bytes = decode_data_url(source)?.bytes;
     let format = image::guess_format(&bytes)
         .ok()
         .filter(|format| matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg))
-        .ok_or("Ming Image reference must be PNG or JPEG")?;
-    const MAX_DIMENSION: u32 = 4096;
+        .ok_or("reference image must be PNG or JPEG")?;
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(u64::from(MAX_DIMENSION).pow(2) * 8);
+    limits.max_image_width = Some(max_dimension);
+    limits.max_image_height = Some(max_dimension);
+    limits.max_alloc = Some(u64::from(max_dimension).pow(2) * 8);
     reader.limits(limits);
     reader
         .decode()
@@ -602,6 +732,52 @@ mod tests {
         }
         let pixel = request(r#"{"prompt":["test","other"],"stream":true}"#);
         assert!(pixel.validate_pixel_inputs().is_ok());
+    }
+
+    #[test]
+    fn ideogram_edit_accepts_one_or_many_references_and_optional_size() {
+        let single: EditRequest =
+            serde_json::from_str(r#"{"prompt":"test","image":"a.png","size":"512x256"}"#).unwrap();
+        assert_eq!(single.image.into_vec(), vec!["a.png".to_string()]);
+        assert_eq!(
+            single.size.as_deref().unwrap().split_once('x').unwrap(),
+            ("512", "256")
+        );
+        let many: EditRequest = serde_json::from_str(
+            r#"{"prompt":"test","image":["a.png","b.png"],"width":256,"height":256}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            many.image.into_vec(),
+            vec!["a.png".to_string(), "b.png".to_string()]
+        );
+        let one: ImageInput = serde_json::from_str(r#"["only.png"]"#).unwrap();
+        assert_eq!(one.one().unwrap(), "only.png");
+        let two: ImageInput = serde_json::from_str(r#"["a.png","b.png"]"#).unwrap();
+        assert!(two.one().is_err());
+    }
+
+    #[test]
+    fn dimensions_keep_rectangles_and_reject_conflicts() {
+        let request = |json| serde_json::from_str::<Request>(json).unwrap();
+        assert_eq!(
+            request(r#"{"prompt":"x","size":"512x256"}"#)
+                .dimensions()
+                .unwrap(),
+            (Some(512), Some(256))
+        );
+        assert_eq!(
+            request(r#"{"prompt":"x","width":256}"#)
+                .dimensions()
+                .unwrap(),
+            (Some(256), None)
+        );
+        assert!(request(r#"{"prompt":"x","size":"512x256","width":256}"#)
+            .dimensions()
+            .is_err());
+        assert!(request(r#"{"prompt":"x","size":"512"}"#)
+            .dimensions()
+            .is_err());
     }
 
     #[test]

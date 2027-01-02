@@ -338,7 +338,8 @@ impl Qwen3Model {
     }
 
     /// Token-major concatenation of selected pre-output-norm hidden layers.
-    /// Layer numbers follow Transformers' `hidden_states` (embedding is zero).
+    /// Layer numbers follow Transformers' `hidden_states` (embedding is zero,
+    /// and `n_layer` is the final block's output).
     pub(crate) fn text_encode_hidden_layers(
         &self,
         token_ids: &[u32],
@@ -352,7 +353,7 @@ impl Qwen3Model {
             || layers.is_empty()
             || layers[0] == 0
             || layers.windows(2).any(|w| w[0] >= w[1])
-            || *layers.last().unwrap() >= self.config.n_layer
+            || *layers.last().unwrap() > self.config.n_layer
         {
             return Err("Invalid Qwen hidden-layer extraction request".into());
         }

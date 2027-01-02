@@ -295,6 +295,13 @@ impl FluxVae {
         source: Arc<dyn TensorSource>,
         pool: Arc<ComputePool>,
     ) -> Result<Self, String> {
+        Self::load_flux2_autoencoder(source, pool)
+    }
+
+    pub(crate) fn load_flux2_autoencoder(
+        source: Arc<dyn TensorSource>,
+        pool: Arc<ComputePool>,
+    ) -> Result<Self, String> {
         let encoder = FluxVaeEncoder::load(source.as_ref(), 32)?;
         let post = VaeConv::load(source.as_ref(), "post_quant_conv", 32, 32, 1)?;
         let mut vae = Self::load_decoder(source, pool, 32, Some(post))?;
@@ -303,7 +310,16 @@ impl FluxVae {
     }
 
     pub(crate) fn encode_flux3_mean(&self, rgb: &[u8], side: usize) -> Result<Vec<f32>, String> {
-        let moments = self.encode_moments(rgb, side)?;
+        self.encode_flux2_mean_wh(rgb, side, side)
+    }
+
+    pub(crate) fn encode_flux2_mean_wh(
+        &self,
+        rgb: &[u8],
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<f32>, String> {
+        let moments = self.encode_moments_wh(rgb, width, height)?;
         let conv = VaeConv::load(self.source.as_ref(), "encoder.quant_conv", 64, 64, 1)?;
         let mut projected = vec![0.0; moments.len()];
         run_conv(
@@ -311,7 +327,8 @@ impl FluxVae {
             &self.pool,
             &conv,
             &moments,
-            side / 8,
+            width / 8,
+            height / 8,
             &mut projected,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -389,7 +406,7 @@ impl FluxVae {
         side: usize,
         seed: u64,
     ) -> Result<Vec<f32>, String> {
-        let moments = self.encode_moments(rgb, side)?;
+        let moments = self.encode_moments_wh(rgb, side, side)?;
         let latent_spatial = checked_spatial(side / 8, "LongCat VAE latent")?;
         let mut noise = vec![0.0; 16 * latent_spatial];
         TorchMt19937::new(seed).fill_normal(&mut noise);
@@ -404,17 +421,22 @@ impl FluxVae {
         Ok(latent)
     }
 
-    fn encode_moments(&self, rgb: &[u8], side: usize) -> Result<Vec<f32>, String> {
+    fn encode_moments_wh(
+        &self,
+        rgb: &[u8],
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<f32>, String> {
         let encoder = self
             .encoder
             .as_ref()
             .ok_or("This VAE has no image encoder")?;
-        if side == 0 || side % 16 != 0 {
-            return Err("LongCat VAE image side must be a positive multiple of 16".into());
+        if width == 0 || height == 0 || width % 16 != 0 || height % 16 != 0 {
+            return Err("Flux2 VAE image sides must be positive multiples of 16".into());
         }
-        let spatial = checked_spatial(side, "LongCat VAE image")?;
+        let spatial = checked_spatial_wh(width, height, "Flux2 VAE image")?;
         if rgb.len() != checked_feature_len(3, spatial, "LongCat RGB input")? {
-            return Err("Invalid LongCat RGB image length".into());
+            return Err("Invalid Flux2 RGB image length".into());
         }
         let mut current = reserve_f32("LongCat VAE RGB input", rgb.len())?;
         for pixel in 0..spatial {
@@ -429,22 +451,31 @@ impl FluxVae {
             &self.pool,
             &encoder.conv_in,
             &current,
-            side,
+            width,
+            height,
             &mut scratch.first,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
         )?;
         std::mem::swap(&mut current, &mut scratch.first);
-        let mut feature_side = side;
+        let mut feature_width = width;
+        let mut feature_height = height;
         for stage in &encoder.stages {
             for block in &stage.blocks {
-                self.run_residual_block(block, &mut current, feature_side, &mut scratch)?;
+                self.run_residual_block(
+                    block,
+                    &mut current,
+                    feature_width,
+                    feature_height,
+                    &mut scratch,
+                )?;
             }
             if let Some(downsample) = &stage.downsample {
-                let next_side = feature_side / 2;
+                let next_width = feature_width / 2;
+                let next_height = feature_height / 2;
                 let next_len = checked_feature_len(
                     stage.output_channels,
-                    checked_spatial(next_side, "LongCat VAE downsample")?,
+                    checked_spatial_wh(next_width, next_height, "Flux2 VAE downsample")?,
                     "LongCat VAE downsample",
                 )?;
                 resize_f32(&mut scratch.first, "LongCat VAE downsample", next_len)?;
@@ -453,50 +484,56 @@ impl FluxVae {
                     &self.pool,
                     downsample,
                     &current,
-                    feature_side,
+                    feature_width,
+                    feature_height,
                     &mut scratch.first,
                 )?;
                 std::mem::swap(&mut current, &mut scratch.first);
-                feature_side = next_side;
+                feature_width = next_width;
+                feature_height = next_height;
             }
         }
         let mid_len = checked_feature_len(
             512,
-            checked_spatial(feature_side, "LongCat VAE mid")?,
+            checked_spatial_wh(feature_width, feature_height, "Flux2 VAE mid")?,
             "LongCat VAE mid",
         )?;
         scratch.prepare_features(mid_len)?;
         self.run_residual_block(
             &encoder.mid_block_1,
             &mut current,
-            feature_side,
+            feature_width,
+            feature_height,
             &mut scratch,
         )?;
-        scratch.prepare_attention(mid_len, feature_side * feature_side)?;
+        scratch.prepare_attention(mid_len, feature_width * feature_height)?;
         self.run_attention(
             &encoder.mid_attention,
             &mut current,
-            feature_side,
+            feature_width,
+            feature_height,
             &mut scratch,
         )?;
         self.run_residual_block(
             &encoder.mid_block_2,
             &mut current,
-            feature_side,
+            feature_width,
+            feature_height,
             &mut scratch,
         )?;
         resize_f32(&mut scratch.first, "LongCat VAE output norm", mid_len)?;
         group_norm_32_into(
             &current,
             512,
-            feature_side,
+            feature_width,
+            feature_height,
             &encoder.norm_out.weight,
             &encoder.norm_out.bias,
             &mut scratch.first,
             &self.pool,
         )?;
         silu_inplace_checked(&mut scratch.first, &self.pool)?;
-        let latent_spatial = checked_spatial(feature_side, "LongCat VAE latent")?;
+        let latent_spatial = checked_spatial_wh(feature_width, feature_height, "Flux2 VAE latent")?;
         let mut moments = reserve_f32(
             "VAE moments",
             encoder.conv_out.output_channels * latent_spatial,
@@ -506,7 +543,8 @@ impl FluxVae {
             &self.pool,
             &encoder.conv_out,
             &scratch.first,
-            feature_side,
+            feature_width,
+            feature_height,
             &mut moments,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -532,10 +570,19 @@ impl FluxVae {
         mapped_latent: &[f32],
         latent_side: usize,
     ) -> Result<ZImageRgb, String> {
-        if latent_side == 0 {
-            return Err("Z-Image VAE latent side must be positive".into());
+        self.decode_mapped_rgb_wh(mapped_latent, latent_side, latent_side)
+    }
+
+    pub(crate) fn decode_mapped_rgb_wh(
+        &self,
+        mapped_latent: &[f32],
+        latent_width: usize,
+        latent_height: usize,
+    ) -> Result<ZImageRgb, String> {
+        if latent_width == 0 || latent_height == 0 {
+            return Err("Flux2 VAE latent sides must be positive".into());
         }
-        let latent_spatial = checked_spatial(latent_side, "VAE latent")?;
+        let latent_spatial = checked_spatial_wh(latent_width, latent_height, "VAE latent")?;
         let expected_latent =
             checked_feature_len(self.conv_in.input_channels, latent_spatial, "VAE latent")?;
         if mapped_latent.len() != expected_latent {
@@ -547,12 +594,17 @@ impl FluxVae {
         if mapped_latent.iter().any(|value| !value.is_finite()) {
             return Err("Z-Image VAE latent contains NaN or infinity".into());
         }
-        let output_side = latent_side
+        let output_width = latent_width
             .checked_mul(8)
-            .ok_or_else(|| "Z-Image VAE output side overflow".to_string())?;
-        let width = u32::try_from(output_side)
+            .ok_or_else(|| "Flux2 VAE output width overflow".to_string())?;
+        let output_height = latent_height
+            .checked_mul(8)
+            .ok_or_else(|| "Flux2 VAE output height overflow".to_string())?;
+        let width = u32::try_from(output_width)
             .map_err(|_| "Z-Image VAE output width does not fit u32".to_string())?;
-        let output_spatial = checked_spatial(output_side, "VAE output")?;
+        let height = u32::try_from(output_height)
+            .map_err(|_| "Flux2 VAE output height does not fit u32".to_string())?;
+        let output_spatial = checked_spatial_wh(output_width, output_height, "VAE output")?;
         checked_feature_len(3, output_spatial, "VAE RGB output")?;
 
         let mut current = reserve_f32("VAE mapped latent", expected_latent)?;
@@ -566,7 +618,7 @@ impl FluxVae {
         crate::parity_trace::report(crate::parity_trace::checkpoint(
             "z_image.vae.mapped_latent",
             None,
-            &[latent_side, latent_side, self.conv_in.input_channels],
+            &[latent_height, latent_width, self.conv_in.input_channels],
             &current,
         ));
         let mut scratch = VaeScratch::new();
@@ -581,7 +633,8 @@ impl FluxVae {
                 &self.pool,
                 conv,
                 &current,
-                latent_side,
+                latent_width,
+                latent_height,
                 &mut scratch.first,
                 #[cfg(feature = "vulkan")]
                 Some(&self.gpu_conv),
@@ -591,7 +644,7 @@ impl FluxVae {
             crate::parity_trace::report(crate::parity_trace::checkpoint(
                 "z_image.vae.post_quant",
                 None,
-                &[latent_side, latent_side, self.conv_in.input_channels],
+                &[latent_height, latent_width, self.conv_in.input_channels],
                 &current,
             ));
         }
@@ -605,7 +658,8 @@ impl FluxVae {
             &self.pool,
             &self.conv_in,
             &current,
-            latent_side,
+            latent_width,
+            latent_height,
             &mut scratch.first,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -615,47 +669,66 @@ impl FluxVae {
         crate::parity_trace::report(crate::parity_trace::checkpoint(
             "z_image.vae.conv_in",
             None,
-            &[latent_side, latent_side, 512],
+            &[latent_height, latent_width, 512],
             &current,
         ));
         let t_conv_in = t_conv_in.elapsed();
 
         let t_mid = std::time::Instant::now();
         scratch.prepare_features(mid_len)?;
-        self.run_residual_block(&self.mid_block_1, &mut current, latent_side, &mut scratch)?;
+        self.run_residual_block(
+            &self.mid_block_1,
+            &mut current,
+            latent_width,
+            latent_height,
+            &mut scratch,
+        )?;
         #[cfg(feature = "parity-trace")]
         crate::parity_trace::report(crate::parity_trace::checkpoint(
             "z_image.vae.mid.block_1",
             None,
-            &[latent_side, latent_side, 512],
+            &[latent_height, latent_width, 512],
             &current,
         ));
         scratch.prepare_attention(mid_len, latent_spatial)?;
-        self.run_attention(&self.mid_attention, &mut current, latent_side, &mut scratch)?;
+        self.run_attention(
+            &self.mid_attention,
+            &mut current,
+            latent_width,
+            latent_height,
+            &mut scratch,
+        )?;
         #[cfg(feature = "parity-trace")]
         crate::parity_trace::report(crate::parity_trace::checkpoint(
             "z_image.vae.mid.attention",
             None,
-            &[latent_side, latent_side, 512],
+            &[latent_height, latent_width, 512],
             &current,
         ));
-        self.run_residual_block(&self.mid_block_2, &mut current, latent_side, &mut scratch)?;
+        self.run_residual_block(
+            &self.mid_block_2,
+            &mut current,
+            latent_width,
+            latent_height,
+            &mut scratch,
+        )?;
         #[cfg(feature = "parity-trace")]
         crate::parity_trace::report(crate::parity_trace::checkpoint(
             "z_image.vae.mid",
             None,
-            &[latent_side, latent_side, 512],
+            &[latent_height, latent_width, 512],
             &current,
         ));
         let t_mid = t_mid.elapsed();
 
         let t_up = std::time::Instant::now();
-        let mut side = latent_side;
+        let mut stage_width = latent_width;
+        let mut stage_height = latent_height;
         for stage in &self.stages {
             if stage.upsample.is_some() != (stage.index != 0) {
                 return Err("Invalid loaded VAE decoder stage".into());
             }
-            let spatial = checked_spatial(side, "VAE decoder stage")?;
+            let spatial = checked_spatial_wh(stage_width, stage_height, "VAE decoder stage")?;
             let stage_channels = stage
                 .blocks
                 .iter()
@@ -665,20 +738,30 @@ impl FluxVae {
             let stage_len = checked_feature_len(stage_channels, spatial, "VAE decoder stage")?;
             scratch.prepare_features(stage_len)?;
             for block in &stage.blocks {
-                self.run_residual_block(block, &mut current, side, &mut scratch)?;
+                self.run_residual_block(
+                    block,
+                    &mut current,
+                    stage_width,
+                    stage_height,
+                    &mut scratch,
+                )?;
             }
             if let Some(upsample) = &stage.upsample {
-                let next_side = side
+                let next_width = stage_width
                     .checked_mul(2)
-                    .ok_or_else(|| "VAE upsample side overflow".to_string())?;
-                let next_spatial = checked_spatial(next_side, "VAE upsample")?;
+                    .ok_or_else(|| "VAE upsample width overflow".to_string())?;
+                let next_height = stage_height
+                    .checked_mul(2)
+                    .ok_or_else(|| "VAE upsample height overflow".to_string())?;
+                let next_spatial = checked_spatial_wh(next_width, next_height, "VAE upsample")?;
                 let next_len =
                     checked_feature_len(stage.output_channels, next_spatial, "VAE upsample")?;
                 scratch.prepare_features(next_len)?;
                 upsample_nearest_into(
                     &current,
                     stage.output_channels,
-                    side,
+                    stage_width,
+                    stage_height,
                     &mut scratch.first,
                     &self.pool,
                 )?;
@@ -687,24 +770,26 @@ impl FluxVae {
                     &self.pool,
                     upsample,
                     &scratch.first,
-                    next_side,
+                    next_width,
+                    next_height,
                     &mut scratch.second,
                     #[cfg(feature = "vulkan")]
                     Some(&self.gpu_conv),
                 )?;
                 std::mem::swap(&mut current, &mut scratch.second);
-                side = next_side;
+                stage_width = next_width;
+                stage_height = next_height;
             }
             #[cfg(feature = "parity-trace")]
             crate::parity_trace::report(crate::parity_trace::checkpoint(
                 &format!("z_image.vae.up.{}", stage.index),
                 Some(stage.index),
-                &[side, side, stage.output_channels],
+                &[stage_height, stage_width, stage.output_channels],
                 &current,
             ));
         }
         let t_up = t_up.elapsed();
-        if side != output_side {
+        if stage_width != output_width || stage_height != output_height {
             return Err("Invalid Z-Image VAE spatial factor".into());
         }
 
@@ -714,7 +799,8 @@ impl FluxVae {
         group_norm_32_into(
             &current,
             128,
-            output_side,
+            output_width,
+            output_height,
             &self.norm_out.weight,
             &self.norm_out.bias,
             &mut scratch.first,
@@ -728,7 +814,8 @@ impl FluxVae {
             &self.pool,
             &self.conv_out,
             &scratch.first,
-            output_side,
+            output_width,
+            output_height,
             &mut scratch.second,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -741,10 +828,10 @@ impl FluxVae {
         crate::parity_trace::report(crate::parity_trace::checkpoint(
             "z_image.vae.rgb_channels",
             None,
-            &[output_side, output_side, 3],
+            &[output_height, output_width, 3],
             &current,
         ));
-        let bytes = rgb_bytes_from_channels(&current, output_side)?;
+        let bytes = rgb_bytes_from_channels(&current, output_width, output_height)?;
         let expected_bytes = output_spatial
             .checked_mul(3)
             .ok_or_else(|| "VAE RGB byte length overflow".to_string())?;
@@ -762,7 +849,7 @@ impl FluxVae {
         );
         Ok(ZImageRgb {
             width,
-            height: width,
+            height,
             bytes,
         })
     }
@@ -771,10 +858,11 @@ impl FluxVae {
         &self,
         block: &VaeResidualBlock,
         current: &mut Vec<f32>,
-        side: usize,
+        width: usize,
+        height: usize,
         scratch: &mut VaeScratch,
     ) -> Result<(), String> {
-        let spatial = checked_spatial(side, "VAE residual")?;
+        let spatial = checked_spatial_wh(width, height, "VAE residual")?;
         let input_len = checked_feature_len(block.input_channels, spatial, "VAE residual input")?;
         let output_len =
             checked_feature_len(block.output_channels, spatial, "VAE residual output")?;
@@ -785,7 +873,8 @@ impl FluxVae {
         group_norm_32_into(
             current,
             block.input_channels,
-            side,
+            width,
+            height,
             &block.norm1.weight,
             &block.norm1.bias,
             &mut scratch.first,
@@ -798,7 +887,8 @@ impl FluxVae {
             &self.pool,
             &block.conv1,
             &scratch.first,
-            side,
+            width,
+            height,
             &mut scratch.second,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -811,7 +901,8 @@ impl FluxVae {
         group_norm_32_into(
             &scratch.second,
             block.output_channels,
-            side,
+            width,
+            height,
             &block.norm2.weight,
             &block.norm2.bias,
             &mut scratch.first,
@@ -823,7 +914,8 @@ impl FluxVae {
             &self.pool,
             &block.conv2,
             &scratch.first,
-            side,
+            width,
+            height,
             &mut scratch.second,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -836,7 +928,8 @@ impl FluxVae {
                 &self.pool,
                 shortcut,
                 current,
-                side,
+                width,
+                height,
                 &mut scratch.first,
                 #[cfg(feature = "vulkan")]
                 Some(&self.gpu_conv),
@@ -867,10 +960,11 @@ impl FluxVae {
         &self,
         attention: &VaeAttention,
         current: &mut Vec<f32>,
-        side: usize,
+        width: usize,
+        height: usize,
         scratch: &mut VaeScratch,
     ) -> Result<(), String> {
-        let spatial = checked_spatial(side, "VAE attention")?;
+        let spatial = checked_spatial_wh(width, height, "VAE attention")?;
         let feature_len = checked_feature_len(512, spatial, "VAE attention")?;
         if current.len() != feature_len {
             return Err("Invalid VAE attention input length".into());
@@ -878,7 +972,8 @@ impl FluxVae {
         group_norm_32_into(
             current,
             512,
-            side,
+            width,
+            height,
             &attention.norm.weight,
             &attention.norm.bias,
             &mut scratch.first,
@@ -889,7 +984,8 @@ impl FluxVae {
             &self.pool,
             &attention.q,
             &scratch.first,
-            side,
+            width,
+            height,
             &mut scratch.q,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -899,7 +995,8 @@ impl FluxVae {
             &self.pool,
             &attention.k,
             &scratch.first,
-            side,
+            width,
+            height,
             &mut scratch.k,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -909,7 +1006,8 @@ impl FluxVae {
             &self.pool,
             &attention.v,
             &scratch.first,
-            side,
+            width,
+            height,
             &mut scratch.v,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -924,7 +1022,7 @@ impl FluxVae {
             crate::parity_trace::report(crate::parity_trace::checkpoint(
                 &format!("z_image.vae.{name}"),
                 None,
-                &[side, side, 512],
+                &[height, width, 512],
                 values,
             ));
         }
@@ -942,7 +1040,7 @@ impl FluxVae {
         crate::parity_trace::report(crate::parity_trace::checkpoint(
             "z_image.vae.attention_values",
             None,
-            &[side, side, 512],
+            &[height, width, 512],
             &scratch.first,
         ));
         run_conv(
@@ -950,7 +1048,8 @@ impl FluxVae {
             &self.pool,
             &attention.proj_out,
             &scratch.first,
-            side,
+            width,
+            height,
             &mut scratch.second,
             #[cfg(feature = "vulkan")]
             Some(&self.gpu_conv),
@@ -975,7 +1074,12 @@ pub(crate) fn to_rgb_byte(value: f32) -> u8 {
 }
 
 fn checked_spatial(side: usize, name: &str) -> Result<usize, String> {
-    side.checked_mul(side)
+    checked_spatial_wh(side, side, name)
+}
+
+fn checked_spatial_wh(width: usize, height: usize, name: &str) -> Result<usize, String> {
+    width
+        .checked_mul(height)
         .ok_or_else(|| format!("{name} spatial size overflow"))
 }
 
@@ -1024,13 +1128,15 @@ fn run_conv(
     pool: &Arc<ComputePool>,
     conv: &VaeConv,
     input: &[f32],
-    side: usize,
+    width: usize,
+    height: usize,
     output: &mut [f32],
     #[cfg(feature = "vulkan")] gpu: Option<&crate::ops::kernel::vulkan::GpuConv>,
 ) -> Result<(), String> {
     if let Some(linear) = &conv.linear {
-        let spatial = checked_spatial(side, "VAE linear")?;
-        if side == 0
+        let spatial = checked_spatial_wh(width, height, "VAE linear")?;
+        if width == 0
+            || height == 0
             || input.len() != conv.input_channels * spatial
             || output.len() != conv.output_channels * spatial
         {
@@ -1073,24 +1179,27 @@ fn run_conv(
     match dtype {
         GGMLType::F16 => {
             #[cfg(feature = "vulkan")]
-            if gpu.is_some_and(|gpu| {
-                gpu.try_conv_f16(
-                    weights,
-                    input,
-                    output,
-                    conv.input_channels,
-                    conv.output_channels,
-                    side,
-                    conv.kernel,
-                    Some(&conv.bias),
-                )
-            }) {
+            if width == height
+                && gpu.is_some_and(|gpu| {
+                    gpu.try_conv_f16(
+                        weights,
+                        input,
+                        output,
+                        conv.input_channels,
+                        conv.output_channels,
+                        width,
+                        conv.kernel,
+                        Some(&conv.bias),
+                    )
+                })
+            {
                 return Ok(());
             }
             conv_f16_parallel_into(
                 input,
                 conv.input_channels,
-                side,
+                width,
+                height,
                 weights,
                 conv.output_channels,
                 conv.kernel,
@@ -1104,7 +1213,8 @@ fn run_conv(
         GGMLType::BF16 => conv_bf16_parallel_into(
             input,
             conv.input_channels,
-            side,
+            width,
+            height,
             weights,
             conv.output_channels,
             conv.kernel,
@@ -1122,7 +1232,8 @@ fn run_attention_projection(
     pool: &Arc<ComputePool>,
     conv: &VaeConv,
     input: &[f32],
-    side: usize,
+    width: usize,
+    height: usize,
     output: &mut [f32],
     #[cfg(feature = "vulkan")] gpu: Option<&crate::ops::kernel::vulkan::GpuConv>,
 ) -> Result<(), String> {
@@ -1135,7 +1246,8 @@ fn run_attention_projection(
             pool,
             conv,
             input,
-            side,
+            width,
+            height,
             output,
             #[cfg(feature = "vulkan")]
             gpu,
@@ -1147,7 +1259,8 @@ fn run_attention_projection(
     conv_bf16_parallel_into(
         input,
         conv.input_channels,
-        side,
+        width,
+        height,
         weights,
         conv.output_channels,
         1,
@@ -1163,16 +1276,23 @@ fn run_bf16_downsample(
     pool: &Arc<ComputePool>,
     conv: &VaeConv,
     input: &[f32],
-    side: usize,
+    width: usize,
+    height: usize,
     output: &mut [f32],
 ) -> Result<(), String> {
-    if side == 0 || side % 2 != 0 || conv.kernel != 3 || conv.input_channels != conv.output_channels
+    if width == 0
+        || height == 0
+        || width % 2 != 0
+        || height % 2 != 0
+        || conv.kernel != 3
+        || conv.input_channels != conv.output_channels
     {
         return Err("Invalid BF16 VAE downsample shape".into());
     }
-    let input_spatial = checked_spatial(side, "VAE downsample input")?;
-    let output_side = side / 2;
-    let output_spatial = checked_spatial(output_side, "VAE downsample output")?;
+    let input_spatial = checked_spatial_wh(width, height, "VAE downsample input")?;
+    let output_width = width / 2;
+    let output_height = height / 2;
+    let output_spatial = checked_spatial_wh(output_width, output_height, "VAE downsample output")?;
     let patch_len = checked_feature_len(conv.input_channels, 9, "VAE downsample patch")?;
     let input_len =
         checked_feature_len(conv.input_channels, input_spatial, "VAE downsample input")?;
@@ -1214,16 +1334,16 @@ fn run_bf16_downsample(
         let mut patch = vec![0.0f32; patch_len];
         for pixel in (thread..output_spatial).step_by(threads) {
             patch.fill(0.0);
-            let y = pixel / output_side;
-            let x = pixel % output_side;
+            let y = pixel / output_width;
+            let x = pixel % output_width;
             for channel in 0..conv.input_channels {
                 for ky in 0..3 {
                     for kx in 0..3 {
                         let iy = 2 * y as isize + ky as isize;
                         let ix = 2 * x as isize + kx as isize;
-                        if iy >= 0 && ix >= 0 && iy < side as isize && ix < side as isize {
+                        if iy >= 0 && ix >= 0 && iy < height as isize && ix < width as isize {
                             patch[(channel * 3 + ky) * 3 + kx] =
-                                input[channel * input_spatial + iy as usize * side + ix as usize];
+                                input[channel * input_spatial + iy as usize * width + ix as usize];
                         }
                     }
                 }
@@ -1262,7 +1382,8 @@ fn run_bf16_downsample(
 fn conv_bf16_parallel_into(
     input: &[f32],
     input_channels: usize,
-    side: usize,
+    width: usize,
+    height: usize,
     weights: &[u8],
     output_channels: usize,
     kernel: usize,
@@ -1271,10 +1392,10 @@ fn conv_bf16_parallel_into(
     pool: &Arc<ComputePool>,
     bf16_matmul: bool,
 ) -> Result<(), String> {
-    if side == 0 || !matches!(kernel, 1 | 3) || bias.len() != output_channels {
+    if width == 0 || height == 0 || !matches!(kernel, 1 | 3) || bias.len() != output_channels {
         return Err("Invalid BF16 VAE convolution shape".into());
     }
-    let spatial = checked_spatial(side, "BF16 VAE convolution")?;
+    let spatial = checked_spatial_wh(width, height, "BF16 VAE convolution")?;
     let patch_len = checked_feature_len(input_channels, kernel * kernel, "VAE patch")?;
     let expected_input = checked_feature_len(input_channels, spatial, "VAE input")?;
     let expected_output = checked_feature_len(output_channels, spatial, "VAE output")?;
@@ -1299,16 +1420,16 @@ fn conv_bf16_parallel_into(
         let mut patch = vec![0.0f32; patch_len];
         for pixel in (thread..spatial).step_by(threads) {
             patch.fill(0.0);
-            let y = pixel / side;
-            let x = pixel % side;
+            let y = pixel / width;
+            let x = pixel % width;
             for channel in 0..input_channels {
                 for ky in 0..kernel {
                     for kx in 0..kernel {
                         let iy = y as isize + ky as isize - (kernel / 2) as isize;
                         let ix = x as isize + kx as isize - (kernel / 2) as isize;
-                        if iy >= 0 && ix >= 0 && iy < side as isize && ix < side as isize {
+                        if iy >= 0 && ix >= 0 && iy < height as isize && ix < width as isize {
                             patch[(channel * kernel + ky) * kernel + kx] =
-                                input[channel * spatial + iy as usize * side + ix as usize];
+                                input[channel * spatial + iy as usize * width + ix as usize];
                         }
                     }
                 }
@@ -1379,7 +1500,8 @@ fn dot_vae_bf16_scalar(patch: &[f32], weights: &[u8]) -> f32 {
 fn conv_f16_parallel_into(
     input: &[f32],
     input_channels: usize,
-    side: usize,
+    width: usize,
+    height: usize,
     weights: &[u8],
     output_channels: usize,
     kernel: usize,
@@ -1388,10 +1510,10 @@ fn conv_f16_parallel_into(
     pool: &Arc<ComputePool>,
     #[cfg(feature = "vulkan")] gpu: Option<&crate::ops::kernel::vulkan::GpuLinear>,
 ) -> Result<(), String> {
-    if side == 0 || !matches!(kernel, 1 | 3) {
+    if width == 0 || height == 0 || !matches!(kernel, 1 | 3) {
         return Err("Invalid VAE convolution shape".into());
     }
-    let spatial = checked_spatial(side, "VAE convolution")?;
+    let spatial = checked_spatial_wh(width, height, "VAE convolution")?;
     let input_len = checked_feature_len(input_channels, spatial, "VAE convolution input")?;
     let output_len = checked_feature_len(output_channels, spatial, "VAE convolution output")?;
     let weight_elements = kernel
@@ -1418,24 +1540,26 @@ fn conv_f16_parallel_into(
         .checked_mul(kernel)
         .and_then(|value| value.checked_mul(input_channels))
         .ok_or_else(|| "VAE convolution patch size overflow".to_string())?;
-    let pixel_count = side
-        .checked_mul(side)
+    let pixel_count = width
+        .checked_mul(height)
         .ok_or_else(|| "VAE pixel count overflow".to_string())?;
     #[cfg(feature = "vulkan")]
-    if gpu.is_some_and(|gpu| {
-        try_conv_f16(
-            gpu,
-            input,
-            side,
-            weights,
-            output_channels,
-            kernel,
-            bias,
-            output,
-            patch_len,
-            pool,
-        )
-    }) {
+    if width == height
+        && gpu.is_some_and(|gpu| {
+            try_conv_f16(
+                gpu,
+                input,
+                width,
+                weights,
+                output_channels,
+                kernel,
+                bias,
+                output,
+                patch_len,
+                pool,
+            )
+        })
+    {
         return Ok(());
     }
 
@@ -1457,7 +1581,8 @@ fn conv_f16_parallel_into(
     let output_usize = output.as_mut_ptr() as usize;
     let padding = kernel / 2;
     let padding_signed = padding as isize;
-    let side_signed = side as isize;
+    let width_signed = width as isize;
+    let height_signed = height as isize;
 
     pool.compute(move |ith, nth| {
         let per_thread = (pixel_count + nth - 1) / nth;
@@ -1476,8 +1601,8 @@ fn conv_f16_parallel_into(
         let output_ptr = output_usize as *mut f32;
         let mut patch = vec![0u16; patch_len];
         for pixel in start..end {
-            let output_y = pixel / side;
-            let output_x = pixel % side;
+            let output_y = pixel / width;
+            let output_x = pixel % width;
             patch.fill(0);
             // Build patch (kernel_x, kernel_y, ic) -> patch_index
             for kernel_y in 0..kernel {
@@ -1485,15 +1610,15 @@ fn conv_f16_parallel_into(
                 for kernel_x in 0..kernel {
                     let input_x_signed = output_x as isize + kernel_x as isize - padding_signed;
                     let in_bounds = input_y_signed >= 0
-                        && input_y_signed < side_signed
+                        && input_y_signed < height_signed
                         && input_x_signed >= 0
-                        && input_x_signed < side_signed;
+                        && input_x_signed < width_signed;
                     if in_bounds {
                         let input_y = input_y_signed as usize;
                         let input_x = input_x_signed as usize;
                         for input_channel in 0..input_channels {
                             let input_plane_base = input_channel * spatial;
-                            let value = input_local[input_plane_base + input_y * side + input_x];
+                            let value = input_local[input_plane_base + input_y * width + input_x];
                             let patch_index =
                                 kernel_x + kernel * (kernel_y + kernel * input_channel);
                             patch[patch_index] = f32_to_f16(value);
@@ -1524,19 +1649,26 @@ fn conv_f16_parallel_into(
 }
 
 #[cfg(any(feature = "vulkan", test))]
-fn conv_patch_into(input: &[f32], side: usize, kernel: usize, pixel: usize, patch: &mut [f32]) {
+fn conv_patch_into(
+    input: &[f32],
+    width: usize,
+    height: usize,
+    kernel: usize,
+    pixel: usize,
+    patch: &mut [f32],
+) {
     patch.fill(0.0);
-    let spatial = side * side;
+    let spatial = width * height;
     let padding = (kernel / 2) as isize;
-    let top = (pixel / side) as isize - padding;
-    let left = (pixel % side) as isize - padding;
+    let top = (pixel / width) as isize - padding;
+    let left = (pixel % width) as isize - padding;
     let start_x = left.max(0) as usize;
-    let end_x = (left + kernel as isize).min(side as isize) as usize;
+    let end_x = (left + kernel as isize).min(width as isize) as usize;
     for (channel, patch) in patch.chunks_exact_mut(kernel * kernel).enumerate() {
         for ky in 0..kernel {
             let y = top + ky as isize;
-            if y >= 0 && y < side as isize {
-                let source = channel * spatial + y as usize * side;
+            if y >= 0 && y < height as isize {
+                let source = channel * spatial + y as usize * width;
                 let destination = ky * kernel + (start_x as isize - left) as usize;
                 patch[destination..destination + end_x - start_x]
                     .copy_from_slice(&input[source + start_x..source + end_x]);
@@ -1589,7 +1721,7 @@ fn try_conv_f16(
                 )
             };
             for (row, patch) in patches.chunks_exact_mut(patch_len).enumerate() {
-                conv_patch_into(input, side, kernel, start + first + row, patch);
+                conv_patch_into(input, side, side, kernel, start + first + row, patch);
             }
         });
         if !gpu.try_matmul(
@@ -1630,7 +1762,8 @@ fn try_conv_f16(
 fn padded_conv_f16_into(
     input: &[f32],
     input_channels: usize,
-    side: usize,
+    width: usize,
+    height: usize,
     weights: &[u8],
     output_channels: usize,
     bias: Option<&[f32]>,
@@ -1640,7 +1773,8 @@ fn padded_conv_f16_into(
     conv_f16_parallel_into(
         input,
         input_channels,
-        side,
+        width,
+        height,
         weights,
         output_channels,
         3,
@@ -1655,16 +1789,17 @@ fn padded_conv_f16_into(
 fn group_norm_32_into(
     input: &[f32],
     channels: usize,
-    side: usize,
+    width: usize,
+    height: usize,
     weight: &[f32],
     bias: &[f32],
     output: &mut [f32],
     pool: &Arc<ComputePool>,
 ) -> Result<(), String> {
-    if channels == 0 || channels % GROUPS != 0 || side == 0 {
+    if channels == 0 || channels % GROUPS != 0 || width == 0 || height == 0 {
         return Err("Invalid VAE GroupNorm shape".into());
     }
-    let spatial = checked_spatial(side, "VAE GroupNorm")?;
+    let spatial = checked_spatial_wh(width, height, "VAE GroupNorm")?;
     let feature_len = checked_feature_len(channels, spatial, "VAE GroupNorm")?;
     if input.len() != feature_len
         || output.len() != feature_len
@@ -1725,7 +1860,7 @@ fn group_norm_32_into(
             let mut sum = 0.0f64;
             for channel in 0..channels_per_group {
                 let channel_values = &group_input[channel * spatial..(channel + 1) * spatial];
-                for row in channel_values.chunks_exact(side) {
+                for row in channel_values.chunks_exact(width) {
                     let mut row_sum = 0.0f64;
                     for &value in row {
                         row_sum += f64::from(value);
@@ -1736,10 +1871,10 @@ fn group_norm_32_into(
             let mean = (sum / values_per_group as f64) as f32;
             let mut sum_squared = 0.0f64;
             for channel in 0..channels_per_group {
-                for row in 0..side {
-                    let row_start = channel * spatial + row * side;
+                for row in 0..height {
+                    let row_start = channel * spatial + row * width;
                     let mut row_sum_squared = 0.0f64;
-                    for position in 0..side {
+                    for position in 0..width {
                         let index = row_start + position;
                         let centered = group_input[index] - mean;
                         group_output[index] = centered;
@@ -1911,6 +2046,7 @@ fn add_shortcut_residual_into(
     conv_f16_parallel_into(
         input,
         input_channels,
+        side,
         side,
         weights,
         output_channels,
@@ -2111,18 +2247,22 @@ fn vae_softmax_inplace(values: &mut [f32]) {
 fn upsample_nearest_into(
     input: &[f32],
     channels: usize,
-    side: usize,
+    width: usize,
+    height: usize,
     output: &mut [f32],
     pool: &Arc<ComputePool>,
 ) -> Result<(), String> {
-    if side == 0 {
+    if width == 0 || height == 0 {
         return Err("Invalid VAE upsample shape".into());
     }
-    let output_side = side
+    let output_width = width
         .checked_mul(2)
-        .ok_or_else(|| "VAE upsample side overflow".to_string())?;
-    let input_spatial = checked_spatial(side, "VAE upsample input")?;
-    let output_spatial = checked_spatial(output_side, "VAE upsample output")?;
+        .ok_or_else(|| "VAE upsample width overflow".to_string())?;
+    let output_height = height
+        .checked_mul(2)
+        .ok_or_else(|| "VAE upsample height overflow".to_string())?;
+    let input_spatial = checked_spatial_wh(width, height, "VAE upsample input")?;
+    let output_spatial = checked_spatial_wh(output_width, output_height, "VAE upsample output")?;
     let input_len = checked_feature_len(channels, input_spatial, "VAE upsample input")?;
     let output_len = checked_feature_len(channels, output_spatial, "VAE upsample output")?;
     if input.len() != input_len || output.len() != output_len {
@@ -2154,9 +2294,9 @@ fn upsample_nearest_into(
                     output_spatial,
                 )
             };
-            for y in 0..output_side {
-                for x in 0..output_side {
-                    plane_out[y * output_side + x] = plane[(y / 2) * side + x / 2];
+            for y in 0..output_height {
+                for x in 0..output_width {
+                    plane_out[y * output_width + x] = plane[(y / 2) * width + x / 2];
                 }
             }
         }
@@ -2175,18 +2315,34 @@ pub(crate) fn upsample_nearest_then_conv(
     bias: Option<&[f32]>,
     pool: &Arc<ComputePool>,
 ) -> Result<Vec<f32>, String> {
-    let output_side = side
+    upsample_nearest_then_conv_wh(input, channels, side, side, weights, bias, pool)
+}
+
+pub(crate) fn upsample_nearest_then_conv_wh(
+    input: &[f32],
+    channels: usize,
+    width: usize,
+    height: usize,
+    weights: &[u8],
+    bias: Option<&[f32]>,
+    pool: &Arc<ComputePool>,
+) -> Result<Vec<f32>, String> {
+    let output_width = width
         .checked_mul(2)
-        .ok_or_else(|| "VAE upsample shape overflow".to_string())?;
-    let output_spatial = checked_spatial(output_side, "VAE upsample")?;
+        .ok_or_else(|| "VAE upsample width overflow".to_string())?;
+    let output_height = height
+        .checked_mul(2)
+        .ok_or_else(|| "VAE upsample height overflow".to_string())?;
+    let output_spatial = checked_spatial_wh(output_width, output_height, "VAE upsample")?;
     let output_len = checked_feature_len(channels, output_spatial, "VAE upsample")?;
     let mut nearest = reserve_f32("VAE nearest upsample", output_len)?;
-    upsample_nearest_into(input, channels, side, &mut nearest, pool)?;
+    upsample_nearest_into(input, channels, width, height, &mut nearest, pool)?;
     let mut output = reserve_f32("VAE learned upsample", output_len)?;
     padded_conv_f16_into(
         &nearest,
         channels,
-        output_side,
+        output_width,
+        output_height,
         weights,
         channels,
         bias,
@@ -2196,11 +2352,11 @@ pub(crate) fn upsample_nearest_then_conv(
     Ok(output)
 }
 
-fn rgb_bytes_from_channels(values: &[f32], side: usize) -> Result<Vec<u8>, String> {
-    if side == 0 {
+fn rgb_bytes_from_channels(values: &[f32], width: usize, height: usize) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 {
         return Err("Invalid VAE RGB shape".into());
     }
-    let spatial = checked_spatial(side, "VAE RGB")?;
+    let spatial = checked_spatial_wh(width, height, "VAE RGB")?;
     let expected = checked_feature_len(3, spatial, "VAE RGB")?;
     if values.len() != expected || values.iter().any(|value| !value.is_finite()) {
         return Err("Invalid VAE RGB channel output".into());
@@ -2331,6 +2487,7 @@ mod tests {
                 &[1.0 + 1.0 / 256.0],
                 1,
                 1,
+                1,
                 &weights[..2],
                 1,
                 1,
@@ -2390,6 +2547,7 @@ mod tests {
             &conv,
             &[1.0; 16],
             4,
+            4,
             &mut output,
         )
         .unwrap();
@@ -2410,6 +2568,7 @@ mod tests {
             &conv,
             &[1.0; 16],
             4,
+            4,
             &mut output,
         )
         .unwrap();
@@ -2421,6 +2580,7 @@ mod tests {
                 &conv,
                 &[1.0 + 1.0 / 4096.0; 16],
                 4,
+                4,
                 &mut output,
             )
             .unwrap();
@@ -2429,6 +2589,7 @@ mod tests {
             conv_bf16_parallel_into(
                 &[1.0 + 1.0 / 4096.0; 16],
                 1,
+                4,
                 4,
                 &source.weights,
                 1,
@@ -2620,6 +2781,7 @@ mod tests {
             &[1.0, 2.0, 3.0, 4.0],
             1,
             2,
+            2,
             &f16_bytes(&[1.0; 9]),
             1,
             3,
@@ -2639,6 +2801,7 @@ mod tests {
         conv_patch_into(
             &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
             2,
+            2,
             3,
             0,
             &mut patch,
@@ -2652,6 +2815,7 @@ mod tests {
         );
         conv_patch_into(
             &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            2,
             2,
             3,
             3,
@@ -2878,6 +3042,7 @@ mod tests {
             &input,
             1,
             2,
+            2,
             &weights,
             1,
             1,
@@ -2987,6 +3152,7 @@ mod tests {
             &input,
             16,
             2,
+            2,
             &weights,
             1,
             3,
@@ -3068,7 +3234,17 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let mut output = vec![0.0; input.len()];
-        group_norm_32_into(&input, 32, 2, &[1.0; 32], &[0.0; 32], &mut output, &pool()).unwrap();
+        group_norm_32_into(
+            &input,
+            32,
+            2,
+            2,
+            &[1.0; 32],
+            &[0.0; 32],
+            &mut output,
+            &pool(),
+        )
+        .unwrap();
         let expected = [-1.3416402, -0.4472134, 0.4472134, 1.3416402];
         for channel in 0..32 {
             for spatial in 0..4 {
@@ -3087,7 +3263,17 @@ mod tests {
             input[second..second + 4].copy_from_slice(&[5.0, 5.0, 7.0, 7.0]);
         }
         let mut output = [0.0; 64 * 4];
-        group_norm_32_into(&input, 64, 2, &[1.0; 64], &[0.0; 64], &mut output, &pool()).unwrap();
+        group_norm_32_into(
+            &input,
+            64,
+            2,
+            2,
+            &[1.0; 64],
+            &[0.0; 64],
+            &mut output,
+            &pool(),
+        )
+        .unwrap();
 
         let expected_first = [-1.3416407, -1.3416407, -0.44721356, -0.44721356];
         let expected_second = [0.44721356, 0.44721356, 1.3416407, 1.3416407];
@@ -3117,7 +3303,17 @@ mod tests {
         let input = (0..32).flat_map(|_| group).collect::<Vec<_>>();
         let mut output = vec![0.0; input.len()];
 
-        group_norm_32_into(&input, 64, 2, &[1.0; 64], &[0.0; 64], &mut output, &pool()).unwrap();
+        group_norm_32_into(
+            &input,
+            64,
+            2,
+            2,
+            &[1.0; 64],
+            &[0.0; 64],
+            &mut output,
+            &pool(),
+        )
+        .unwrap();
 
         let actual = output[..8]
             .iter()
@@ -3168,7 +3364,17 @@ mod tests {
             .flat_map(|_| [0.0, 0.0, 0.002, 0.002])
             .collect::<Vec<_>>();
         let mut output = vec![0.0; input.len()];
-        group_norm_32_into(&input, 32, 2, &[1.0; 32], &[0.0; 32], &mut output, &pool()).unwrap();
+        group_norm_32_into(
+            &input,
+            32,
+            2,
+            2,
+            &[1.0; 32],
+            &[0.0; 32],
+            &mut output,
+            &pool(),
+        )
+        .unwrap();
         for channel in 0..32 {
             assert!((output[channel * 4] + 0.7071068).abs() < 1e-6);
             assert!((output[channel * 4 + 1] + 0.7071068).abs() < 1e-6);
@@ -3307,6 +3513,7 @@ mod tests {
                 -1.0, -0.5, 0.0, 0.5, 1.0, 0.0, -1.0, 0.0, 0.0, 1.0, -0.5, -1.0,
             ],
             2,
+            2,
         )
         .unwrap();
         assert_eq!(
@@ -3369,6 +3576,7 @@ mod tests {
             &[5.0, 6.0],
             2,
             1,
+            1,
             &f16_bytes(&weights),
             2,
             None,
@@ -3391,6 +3599,7 @@ mod tests {
                 &[1., 2., 3., 4.],
                 1,
                 2,
+                2,
                 &weights,
                 1,
                 None,
@@ -3407,6 +3616,7 @@ mod tests {
         let mut output = [0.0];
         padded_conv_f16_into(
             &[2.0],
+            1,
             1,
             1,
             &f16_bytes(&[1.0; 9]),
@@ -3426,6 +3636,7 @@ mod tests {
         let mut output = [0.0];
         assert!(padded_conv_f16_into(
             &[1.0],
+            1,
             1,
             1,
             &f16_bytes(&weights),

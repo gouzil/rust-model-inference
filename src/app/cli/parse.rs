@@ -311,7 +311,7 @@ pub fn parse_cli_options(args: &[String]) -> Result<CliOptions, String> {
                 );
             }
             "--noise" => options.noise = Some(required_path_value(args, &mut i, "--noise")?),
-            "--reference" => {
+            "--reference" | "--reference-image" => {
                 options
                     .references
                     .push(required_path_value(args, &mut i, "--reference")?)

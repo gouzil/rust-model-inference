@@ -911,10 +911,31 @@ fn hidden_layer_capture_is_token_major_and_respects_padding() {
         .unwrap();
     assert_eq!(&captured[3 * 64..], &changed[3 * 64..]);
     assert_ne!(&captured[2 * 64..3 * 64], &changed[2 * 64..3 * 64]);
-    for layers in [&[][..], &[0], &[2, 1], &[1, 1], &[3]] {
+    for layers in [&[][..], &[0], &[2, 1], &[1, 1], &[4]] {
         assert!(model
             .text_encode_hidden_layers(&[0, 1, 2, 3], &positions, &mask, layers)
             .is_err());
+    }
+    let final_hidden = model
+        .text_encode_hidden_layers(&[0, 1, 2, 3], &positions, &mask, &[3])
+        .unwrap();
+    assert_eq!(final_hidden.len(), 4 * 32);
+    let expected_final = model
+        .text_encode_embeddings(
+            model.embed_tokens(&[0, 1, 2, 3]).unwrap(),
+            &positions,
+            &mask,
+        )
+        .unwrap();
+    for token in 0..4 {
+        let mut normalized = [0.0; 32];
+        crate::ops::rms_norm(
+            &final_hidden[token * 32..(token + 1) * 32],
+            &model.output_norm,
+            &mut normalized,
+            model.config.eps,
+        );
+        assert_eq!(&normalized, &expected_final[token * 32..(token + 1) * 32]);
     }
 }
 

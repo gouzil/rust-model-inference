@@ -29,6 +29,7 @@ pub mod ernie_image;
 pub mod fastframes_l;
 mod flow_unipc;
 pub mod flux3;
+pub mod ideogram46;
 pub mod kandinsky_imagesr;
 pub mod longcat;
 pub mod mage_flow;
