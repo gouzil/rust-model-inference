@@ -6,8 +6,8 @@
 # named outright, plus three `unittest discover` directories). The other
 # **81** were never run, and they are not all green.
 #
-# Re-measured 2027-01-01: `tools/` holds **133** test files and this script
-# covers **133** of them. The two Search-ASR tests
+# Re-measured 2027-01-02: `tools/` holds **140** test files and this script
+# covers **140** of them. The two Search-ASR tests
 # (`tools/converter/search_asr/test_convert_search_asr.py`,
 # `tools/oracle/search_asr/test_compare_trace.py`) were run first and passed.
 #
@@ -87,6 +87,7 @@ tools/converter/flux3/test_convert_flux3.py
 tools/converter/gliner/test_convert_boundary.py
 tools/converter/gliner/test_convert_gliner.py
 tools/converter/idol/test_convert_idol.py
+tools/converter/ideogram46/test_convert_ideogram46.py
 tools/converter/inkling2_dspark/test_convert_inkling2_dspark.py
 tools/converter/kandinsky_imagesr/test_convert.py
 tools/converter/kreflux_reward/test_convert.py

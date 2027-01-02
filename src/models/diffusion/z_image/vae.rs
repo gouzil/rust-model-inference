@@ -2872,6 +2872,7 @@ mod tests {
                     &input,
                     input_channels,
                     side,
+                    side,
                     &weights,
                     output_channels,
                     kernel,
@@ -2885,7 +2886,7 @@ mod tests {
                 let mut reference = vec![0.0; expected.len()];
                 let mut patch = vec![0.0; patch_len];
                 for pixel in 0..spatial {
-                    conv_patch_into(&input, side, kernel, pixel, &mut patch);
+                    conv_patch_into(&input, side, side, kernel, pixel, &mut patch);
                     for (channel, weight) in weights.chunks_exact(patch_len * 2).enumerate() {
                         let sum: f64 = patch
                             .iter()
@@ -3012,6 +3013,7 @@ mod tests {
                 conv_f16_parallel_into(
                     &input,
                     input_channels,
+                    side,
                     side,
                     &weights,
                     output_channels,

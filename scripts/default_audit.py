@@ -103,6 +103,8 @@ BASELINE = [
     "src/models/diffusion/dreamx/mod.rs::DreamXRefinerOptions",
     "src/models/diffusion/dreamx/video_vae.rs::CausalCache",
     "src/models/diffusion/fastframes_l/mod.rs::Options",
+    # Width/height resolve from the reference or default size; 12 steps and seed 0 are legal.
+    "src/models/diffusion/ideogram46/mod.rs::Ideogram46Options",
     "src/models/diffusion/kandinsky_imagesr/mod.rs::Options",
     "src/models/diffusion/ming_image/mod.rs::Options",
     "src/models/diffusion/pjit/mod.rs::PjitOptions",
